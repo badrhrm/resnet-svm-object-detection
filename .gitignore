@@ -48,3 +48,7 @@ torchenv/
 .vscode/
 coco_filtered/features_train.z*
 coco_filtered/features_train.zip
+
+# some backup stuff that dont need to be uploaded to github 
+backup/
+*.zip

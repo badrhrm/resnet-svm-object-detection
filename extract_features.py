@@ -77,6 +77,13 @@ RESNET_TRANSFORM = T.Compose([
                 std =[0.229, 0.224, 0.225]),
 ])
 
+# TASK 2A: Region-level augmentation
+AUGMENT_TRANSFORM = T.Compose([
+    T.RandomHorizontalFlip(p=0.5),
+    T.ColorJitter(brightness=0.2, contrast=0.2),
+    T.RandomRotation(degrees=15),
+])
+
 
 def sliding_window_proposals(img_w, img_h):
     """Generate candidate boxes by sliding windows of different sizes across the image."""
@@ -187,7 +194,7 @@ def append_to_npz(out_file, features, labels, boxes, image_ids):
 
 
 def process_split(split_name, image_list, images_dir, gt_by_image,
-                  model, device, batch_size, out_file, rng):
+                  model, device, batch_size, out_file, rng, augment=False):
     """
     Run the full pipeline for a list of images and save results incrementally
     to avoid running out of RAM.
@@ -251,11 +258,22 @@ def process_split(split_name, image_list, images_dir, gt_by_image,
         for i, (box, label) in enumerate(zip(proposals, labels)):
             x1, y1, x2, y2 = int(box[0]), int(box[1]), int(box[2]), int(box[3])
             crop = img.crop((x1, y1, x2, y2))
+            
+            # 1. Always append the original image crop
             batch_crops.append(crop)
             batch_boxes.append(box)
             batch_labels.append(label)
 
-            if len(batch_crops) == batch_size or i == len(proposals) - 1:
+            # 2. TASK 2A: If augment is True AND it's a foreground class (1, 2, or 3)
+            # Apply the transforms and add the new augmented crop to the batch
+            if augment and label in [1, 2, 3]:
+                aug_crop = AUGMENT_TRANSFORM(crop)
+                batch_crops.append(aug_crop)
+                batch_boxes.append(box)
+                batch_labels.append(label)
+
+            # Use >= here because augmenting might push the batch size over the limit
+            if len(batch_crops) >= batch_size or i == len(proposals) - 1:
                 feats = extract_batch(batch_crops, model, device)
                 chunk_features.append(feats)
                 chunk_boxes.extend(batch_boxes)
@@ -301,7 +319,6 @@ def process_split(split_name, image_list, images_dir, gt_by_image,
         print(f"    {label_names.get(u, str(u)):<12}: {c:>8} ({100*c/len(labels_all):.1f}%)")
     print(f"  Saved to {out_file}. Total regions: {len(labels_all)}")
 
-
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--data_dir",   default="./data",
@@ -345,15 +362,17 @@ def main():
     print("Loading ResNet-50...")
     model = build_feature_extractor(device)
 
-    for split_name, image_list, out_file in [
-        ("train", train_imgs, data_dir / "features_train.npz"),
-        ("val",   val_imgs,   data_dir / "features_val.npz"),
+    # UPDATED LOOP FOR TASK 2A 
+    # We save to features_train_augmented.npz and pass True for do_augment
+    for split_name, image_list, out_file, do_augment in [
+        ("train", train_imgs, data_dir / "features_train_augmented.npz", True),
+        # Skipped val_imgs to save time, the validation set should never be augmented.
     ]:
         print(f"\nProcessing {split_name} split ({len(image_list)} images)...")
         process_split(
             split_name, image_list, images_dir,
             gt_by_image, model, device, args.batch_size,
-            out_file, rng
+            out_file, rng, augment=do_augment
         )
 
     print("\nFeature extraction complete.")

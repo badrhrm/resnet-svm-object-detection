@@ -18,10 +18,14 @@ import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
 import seaborn as sns
+import joblib  
 from pathlib import Path
 from sklearn.metrics import classification_report, confusion_matrix
 
 from utils.eval_detection import evaluate_detection
+
+from sklearn.svm import LinearSVC
+from sklearn.tree import DecisionTreeClassifier
 
 LABEL_NAMES = {0: "background", 1: "person", 2: "car", 3: "truck"}
 CLASS_NAMES = ["background", "person", "car", "truck"]
@@ -54,31 +58,45 @@ def plot_confusion_matrix(cm, title, output_path):
     print(f"  Saved: {output_path}")
 
 
-def print_classification_report(y_true, y_pred, model_name):
+def print_classification_report(y_true, y_pred, model_name, output_dir):
     """
-    Print per-class precision, recall, F1, support for all four classes,
-    and foreground-only macro F1 as the summary number.
+    Print and save per-class precision, recall, F1, support for all four classes.
+    Calculates both 4-class macro F1 (requested in Task 1) and foreground F1.
     """
-    print(f"\nClassification Report — {model_name}")
-    print(classification_report(
+    report_text = classification_report(
         y_true, y_pred,
         target_names=CLASS_NAMES,
         digits=3,
         zero_division=0,
-    ))
-    # foreground-only macro F1 — this is the number to compare across tasks
+    )
+    print(f"\nClassification Report — {model_name}\n{report_text}")
+
+    # Save the text report to a file for the final PDF report
+    report_path = output_dir / f"report_{model_name.lower().replace(' ', '_')}.txt"
+    with open(report_path, "w") as f:
+        f.write(f"Classification Report — {model_name}\n\n{report_text}")
+    print(f"  Saved: {report_path}")
+
+    # Extract 4-class macro F1 (Requested in Task 1 PDF)
+    full_report_dict = classification_report(
+        y_true, y_pred, target_names=CLASS_NAMES, digits=3, zero_division=0, output_dict=True
+    )
+    macro_f1_4_class = full_report_dict["macro avg"]["f1-score"]
+
+    # Extract foreground-only macro F1 (For comparing across later tasks)
     fg_mask = np.isin(y_true, FOREGROUND)
     fg_report = classification_report(
         y_true[fg_mask], y_pred[fg_mask],
         labels=FOREGROUND,
         target_names=["person", "car", "truck"],
-        digits=3,
-        zero_division=0,
-        output_dict=True,
+        digits=3, zero_division=0, output_dict=True,
     )
     fg_macro_f1 = fg_report["macro avg"]["f1-score"]
+    
+    print(f"  Macro F1 (All 4 classes) : {macro_f1_4_class:.3f}")
     print(f"  Foreground-only macro F1 : {fg_macro_f1:.3f}\n")
-    return fg_macro_f1
+    
+    return macro_f1_4_class, fg_macro_f1
 
 
 def build_predictions_df(image_ids, boxes, y_pred, confidence, y_true):
@@ -96,12 +114,7 @@ def build_predictions_df(image_ids, boxes, y_pred, confidence, y_true):
 
 
 def build_ground_truth_df(regions_csv, image_ids=None):
-    """
-    Load ground truth boxes from regions.csv (foreground only).
-    Pass image_ids to restrict to a specific set of images — always pass
-    ids_val here to avoid comparing predictions against images not in the
-    validation set.
-    """
+    """Load ground truth boxes from regions.csv (foreground only)."""
     label_map = {"person": 1, "car": 2, "truck": 3}
     df = pd.read_csv(regions_csv)
     df["class_label"] = df["class_label"].map(label_map)
@@ -122,14 +135,10 @@ def main():
     output_dir = Path("outputs/task1")
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    # load features
-    # boxes and image_ids are not used for training but are needed to build
-    # the predictions dataframe for mAP evaluation
     print("Loading features...")
     X_train, y_train, _,          _       = load_features(data_dir / "features_train.npz")
     X_val,   y_val,   boxes_val,  ids_val = load_features(data_dir / "features_val.npz")
     ground_truth_df = build_ground_truth_df(data_dir / "regions.csv", image_ids=set(ids_val.tolist()))
-
 
     print(f"  Train: {X_train.shape[0]} regions | Val: {X_val.shape[0]} regions")
 
@@ -140,45 +149,36 @@ def main():
             print(f"    {LABEL_NAMES[u]:<12}: {c:>8} ({100*c/len(y):.1f}%)")
 
     # ------------------------------------------------------------------ #
-    # T O D O: train your classifiers here                                   #
+    # Training
     # ------------------------------------------------------------------ #
-    #
-    # (a) Multiclass SVM with a linear kernel:
-    #
-    #   from sklearn.svm import LinearSVC
-    #   svm = LinearSVC(max_iter=2000, random_state=42)
-    #   svm.fit(X_train, y_train)
-    #
-    #   predictions and confidence scores:
-    #   y_pred_svm = svm.predict(X_val)
-    #   scores_svm = svm.decision_function(X_val)   # shape (N, n_classes)
-    #   conf_svm   = scores_svm[range(len(X_val)), y_pred_svm]
-    #
-    # (b) Decision Tree with a fixed maximum depth:
-    #
-    #   from sklearn.tree import DecisionTreeClassifier
-    #   tree = DecisionTreeClassifier(max_depth=10, random_state=42)
-    #   tree.fit(X_train, y_train)
-    #
-    #   predictions and confidence scores:
-    #   y_pred_tree = tree.predict(X_val)
-    #   probas_tree = tree.predict_proba(X_val)     # shape (N, n_classes)
-    #   conf_tree   = probas_tree[range(len(X_val)), y_pred_tree]
-    #
-    # Assign your results to the variables below.
 
-    svm         = None  # replace with your trained SVM
-    tree        = None  # replace with your trained Decision Tree
-    y_pred_svm  = None  # replace with svm.predict(X_val)
-    conf_svm    = None  # replace with confidence scores for SVM
-    y_pred_tree = None  # replace with tree.predict(X_val)
-    conf_tree   = None  # replace with confidence scores for Decision Tree
+    print("\nTraining LinearSVC...")
+    svm = LinearSVC(max_iter=2000, random_state=42, dual=False)
+    svm.fit(X_train, y_train)
+    
+    # Save the SVM model
+    model_path_svm = output_dir / "svm_model.joblib"
+    joblib.dump(svm, model_path_svm)
+    print(f"  Saved model: {model_path_svm}")
+    
+    y_pred_svm = svm.predict(X_val)
+    conf_svm = svm.decision_function(X_val).max(axis=1) 
+
+    print("\nTraining Decision Tree...")
+    tree = DecisionTreeClassifier(max_depth=10, random_state=42)
+    tree.fit(X_train, y_train)
+    
+    # Save the Decision Tree model
+    model_path_tree = output_dir / "decision_tree_model.joblib"
+    joblib.dump(tree, model_path_tree)
+    print(f"  Saved model: {model_path_tree}")
+    
+    y_pred_tree = tree.predict(X_val)
+    conf_tree = tree.predict_proba(X_val).max(axis=1)
 
     # ------------------------------------------------------------------ #
-    # Evaluation — do not modify below this line                         #
+    # Evaluation
     # ------------------------------------------------------------------ #
-    assert svm  is not None, "Train your SVM before running evaluation."
-    assert tree is not None, "Train your Decision Tree before running evaluation."
 
     results = {}
 
@@ -188,10 +188,9 @@ def main():
     ]:
         print(f"\nEvaluating {model_name}...")
 
-        # classification report and foreground-only macro F1 (before NMS)
-        fg_macro_f1 = print_classification_report(y_val, y_pred, model_name)
+        # Updated to capture both 4-class and foreground F1, and save to output_dir
+        macro_f1_4_class, fg_macro_f1 = print_classification_report(y_val, y_pred, model_name, output_dir)
 
-        # confusion matrix (before NMS)
         cm = confusion_matrix(y_val, y_pred, labels=[0, 1, 2, 3])
         plot_confusion_matrix(
             cm,
@@ -199,23 +198,18 @@ def main():
             output_path=output_dir / f"cm_{model_name.lower().replace(' ', '_')}.png"
         )
 
-        # save predictions dataframe for inspection and mAP evaluation
-        preds_df = build_predictions_df(
-            ids_val, boxes_val, y_pred, confidence, y_val
-        )
+        preds_df = build_predictions_df(ids_val, boxes_val, y_pred, confidence, y_val)
         csv_name = f"predictions_{model_name.lower().replace(' ', '_')}.csv"
         preds_df.to_csv(output_dir / csv_name, index=False)
-        print(f"  Predictions saved to outputs/task1/{csv_name}")
-
-        # mAP evaluation (after NMS, using provided utility)
+        
         print(f"\n  mAP evaluation for {model_name}:")
-        detection_results = evaluate_detection(preds_df, ground_truth_df, verbose=True)
+        detection_results = evaluate_detection(preds_df, ground_truth_df, verbose=False)
 
-        # store results for compare.py
         per_class = detection_results["map_per_class"]
         results[model_name] = {
-            "fg_macro_f1": round(fg_macro_f1, 4),
-            "map":         round(detection_results["map"], 4),
+            "macro_f1_4_classes": round(macro_f1_4_class, 4), # Added for Task 1 reporting
+            "fg_macro_f1":        round(fg_macro_f1, 4),
+            "map":                round(detection_results["map"], 4),
             "map_per_class": {
                 "person": round(per_class[0], 4) if len(per_class) > 0 else float("nan"),
                 "car":    round(per_class[1], 4) if len(per_class) > 1 else float("nan"),
@@ -226,10 +220,8 @@ def main():
     with open(output_dir / "results.json", "w") as f:
         json.dump(results, f, indent=2)
     print(f"\n  Results saved to outputs/task1/results.json")
-    print("\nTask 1 complete. Check outputs/task1/ for results.")
+    print("\nTask 1 complete.")
 
 
 if __name__ == "__main__":
     main()
-
-# corrected
